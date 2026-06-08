@@ -7,8 +7,6 @@
 // @match        https://steamcommunity.com/sharedfiles/*
 // @match        https://steamcommunity.com/workshop/browse*
 // @grant        GM_xmlhttpRequest
-// @grant        GM_setValue
-// @grant        GM_getValue
 // ==/UserScript==
 
 (function() {
@@ -90,8 +88,6 @@
         },
         MESSAGES: {
             TOAST: {
-                DEFAULT_SET: (version) => `Default version set to ${version}`,
-                DEFAULT_CLEARED: 'Default version cleared',
                 UPDATE_SUCCESS: 'Compatibility data updated successfully!',
                 UPDATE_ERROR: 'Failed to update compatibility data. Please try again later.'
             },
@@ -104,6 +100,10 @@
     };
 
     let currentInfoPanel = null;
+
+    // Compatibility data now lives in a single combined sheet (see the note on
+    // SPREADSHEET.SHEETS above); this is a convenience handle for it.
+    const SHEET = CONSTANTS.SPREADSHEET.SHEETS[0];
 
     // Utility functions for page type checking
     function isRimworldModPage() {
@@ -309,26 +309,51 @@
             });
         }
 
+        // RFC 4180-ish parser: fields may be quoted, quoted fields may contain
+        // commas and newlines, and "" is an escaped quote. Parsing the whole
+        // string (instead of splitting on \n first) keeps multi-line comment
+        // cells intact and keeps each output row aligned 1:1 with a sheet row.
         parseCSV(csv) {
-            const lines = csv.split('\n');
-            return lines.map(line => {
-                const rows = [];
-                let field = '';
-                let inQuotes = false;
+            const rows = [];
+            let row = [];
+            let field = '';
+            let inQuotes = false;
 
-                for (let i = 0; i < line.length; i++) {
-                    if (line[i] === '"') {
-                        inQuotes = !inQuotes;
-                    } else if (line[i] === ',' && !inQuotes) {
-                        rows.push(field.trim());
-                        field = '';
+            for (let i = 0; i < csv.length; i++) {
+                const char = csv[i];
+
+                if (inQuotes) {
+                    if (char === '"') {
+                        if (csv[i + 1] === '"') {
+                            field += '"';
+                            i++;
+                        } else {
+                            inQuotes = false;
+                        }
                     } else {
-                        field += line[i];
+                        field += char;
                     }
+                } else if (char === '"') {
+                    inQuotes = true;
+                } else if (char === ',') {
+                    row.push(field.trim());
+                    field = '';
+                } else if (char === '\n') {
+                    row.push(field.trim());
+                    rows.push(row);
+                    row = [];
+                    field = '';
+                } else if (char !== '\r') {
+                    field += char;
                 }
-                rows.push(field.trim());
-                return rows;
-            });
+            }
+
+            if (field !== '' || row.length > 0) {
+                row.push(field.trim());
+                rows.push(row);
+            }
+
+            return rows;
         }
 
         getModInfo(modId, sheetGid) {
@@ -359,120 +384,20 @@
             return this.timestamp ? new Date(this.timestamp).toLocaleString() : 'Never';
         }
     }
-    /**
-     * Helper functions for version management
-     */
-    function getDefaultVersion() {
-        return GM_getValue('defaultVersion', null);
-    }
-
-    function setDefaultVersion(version) {
-        if (version === null) {
-            GM_setValue('defaultVersion', null);
-            showToast(CONSTANTS.MESSAGES.TOAST.DEFAULT_CLEARED);
-        } else {
-            GM_setValue('defaultVersion', version);
-            const versionName = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === version)?.version || 'Unknown';
-            showToast(CONSTANTS.MESSAGES.TOAST.DEFAULT_SET(versionName));
-        }
-
-        document.dispatchEvent(new Event('defaultVersionChanged'));
-    }
-
-    function detectModVersion() {
-        // The spreadsheet was consolidated into a single combined "Modlist" tab,
-        // so there is no longer a per-version sheet to pick. Honor an explicit
-        // user default if set, otherwise use the single combined sheet.
-        return getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid;
-    }
-
-    function createTooltip(modInfo, defaultGid) {
+    function createTooltip(modInfo) {
         const tooltip = document.createElement('div');
         tooltip.className = 'mp-compat-tooltip';
 
-        const updateTooltipContent = () => {
-            const activeSheet = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === defaultGid) || CONSTANTS.SPREADSHEET.SHEETS[0];
-            const status = modInfo.status === '0' ? 'untested' : modInfo.status;
-
-            const versionInfo = defaultGid
-                ? `<div class="mp-compat-version">RimWorld ${activeSheet.version} (default)</div>`
-                : `<div class="mp-compat-version">RimWorld ${activeSheet.version}</div>`;
-
-            tooltip.innerHTML = `
-            ${versionInfo}
+        const status = modInfo.status === '0' ? 'untested' : modInfo.status;
+        tooltip.innerHTML = `
             <strong>${CONSTANTS.STATUS.DESCRIPTIONS[status]}</strong>
             <div class="mp-compat-tooltip-notes">${modInfo.notes}</div>
         `;
-        };
-
-        updateTooltipContent();
-
-        document.addEventListener('defaultVersionChanged', () => {
-            const newDefaultGid = getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid;
-            if (newDefaultGid !== defaultGid) {
-                defaultGid = newDefaultGid;
-                updateTooltipContent();
-            }
-        });
 
         return tooltip;
     }
 
-    function createVersionSelectorBar(selectedGid) {
-        const container = document.createElement('div');
-        container.style.cssText = `
-        background-color: ${CONSTANTS.UI.COLORS.BACKGROUND};
-        border-bottom-width: 1px;
-        border-bottom-style: solid;
-        border-bottom-color: ${CONSTANTS.UI.COLORS.BORDER};
-        padding: ${CONSTANTS.UI.SPACING.MEDIUM};
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: ${CONSTANTS.UI.SPACING.MEDIUM};
-        font-size: 14px;
-        color: ${CONSTANTS.UI.COLORS.TEXT};
-    `;
-
-        const label = document.createElement('label');
-        label.textContent = 'RimWorld Version:';
-
-        const select = document.createElement('select');
-        select.style.cssText = CONSTANTS.UI.COMMON_STYLES.button;
-
-        CONSTANTS.SPREADSHEET.SHEETS.forEach(sheet => {
-            const option = document.createElement('option');
-            option.value = sheet.gid;
-            option.textContent = sheet.version;
-            if (sheet.gid === selectedGid) {
-                option.selected = true;
-            }
-            select.appendChild(option);
-        });
-
-        const setDefaultButton = document.createElement('button');
-        setDefaultButton.innerHTML = '📌 Set as Default';
-        setDefaultButton.style.cssText = CONSTANTS.UI.COMMON_STYLES.button;
-        setDefaultButton.addEventListener('click', () => setDefaultVersion(select.value));
-
-        const clearDefaultButton = document.createElement('button');
-        clearDefaultButton.innerHTML = '❌ Clear Default';
-        clearDefaultButton.style.cssText = CONSTANTS.UI.COMMON_STYLES.button;
-        clearDefaultButton.addEventListener('click', () => setDefaultVersion(null));
-
-        select.addEventListener('change', async (e) => {
-            await updateAllContent(e.target.value);
-        });
-
-        container.appendChild(label);
-        container.appendChild(select);
-        container.appendChild(setDefaultButton);
-        container.appendChild(clearDefaultButton);
-
-        return container;
-    }
-
-    function createInfoPanel(modInfo, sheet = CONSTANTS.SPREADSHEET.SHEETS[0], selectedGid = CONSTANTS.SPREADSHEET.SHEETS[0].gid) {
+    function createInfoPanel(modInfo) {
         const panel = document.createElement('div');
         panel.style.cssText = CONSTANTS.UI.COMMON_STYLES.panel;
 
@@ -492,26 +417,8 @@
         titleDiv.textContent = 'RimWorld Multiplayer Compatibility';
         panel.appendChild(titleDiv);
 
-        // Version indicator
-        const versionIndicator = document.createElement('div');
-        versionIndicator.style.cssText = `
-            color: ${CONSTANTS.UI.COLORS.TEXT};
-            margin-bottom: 15px;
-            padding: 5px 10px;
-            background: rgba(49, 98, 130, 0.2);
-            border-radius: 3px;
-            text-align: center;
-            font-size: 13px;
-        `;
-        versionIndicator.innerHTML = `Showing compatibility for RimWorld <strong>${sheet.version}</strong>`;
-        panel.appendChild(versionIndicator);
-
-        // Version selector
-        const versionSelector = createVersionSelectorBar(selectedGid);
-        panel.appendChild(versionSelector);
-
-        // Version note if exists
-        if (sheet.note) {
+        // Combined-list note
+        if (SHEET.note) {
             const noteDiv = document.createElement('div');
             noteDiv.style.cssText = `
                 color: #ffd700;
@@ -519,7 +426,7 @@
                 margin-bottom: 10px;
                 font-size: 12px;
             `;
-            noteDiv.textContent = sheet.note;
+            noteDiv.textContent = SHEET.note;
             panel.appendChild(noteDiv);
         }
 
@@ -548,27 +455,22 @@
         let rowNumber = null;
         const modId = getModId();
 
-        // Manual offset so the deep-link row matches the sheet's frozen header
-        // rows (the combined Modlist tab has a multi-line legend cell up top).
-        const manualOffsetByGid = {
-            '1144921800': -4
-        };
-
-        if (compatibilityCache.data && compatibilityCache.data[selectedGid]) {
-            const sheetData = compatibilityCache.data[selectedGid];
+        if (compatibilityCache.data && compatibilityCache.data[SHEET.gid]) {
+            const sheetData = compatibilityCache.data[SHEET.gid];
             const STEAM_ID_COL = 2;
 
             for (let i = 0; i < sheetData.length; i++) {
                 if (sheetData[i][STEAM_ID_COL] === modId) {
-                    const manualOffset = manualOffsetByGid[selectedGid] || 0;
-                    rowNumber = i + 1 + manualOffset;
+                    // Full CSV parsing keeps each parsed row aligned 1:1 with a
+                    // sheet row, so the array index + 1 is the spreadsheet row.
+                    rowNumber = i + 1;
                     break;
                 }
             }
         }
 
         if (rowNumber !== null) {
-            const spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${CONSTANTS.SPREADSHEET.ID}/edit?gid=${selectedGid}&range=C${rowNumber}`;
+            const spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${CONSTANTS.SPREADSHEET.ID}/edit?gid=${SHEET.gid}&range=C${rowNumber}`;
             spreadsheetLink.innerHTML = `
                 <a href="${spreadsheetUrl}" target="_blank" style="color: ${CONSTANTS.UI.COLORS.LINK};">
                     View in Compatibility Spreadsheet
@@ -612,22 +514,8 @@
                 refreshButton.textContent = 'Refreshing...';
                 await compatibilityCache.refreshCache();
 
-                const modId = getModId();
-                const allSheets = CONSTANTS.SPREADSHEET.SHEETS;
-                const currentSheet = allSheets.find(s => s.gid === selectedGid) || allSheets[0];
-                const newModInfo = compatibilityCache.getModInfo(modId, selectedGid);
-
-                const newPanel = createInfoPanel(newModInfo, currentSheet, selectedGid);
-
-                const versionSelect = newPanel.querySelector('select');
-                if (versionSelect) {
-                    versionSelect.value = selectedGid;
-                }
-
-                const versionIndicator = newPanel.querySelector('div:nth-child(2)');
-                if (versionIndicator) {
-                    versionIndicator.innerHTML = `Showing compatibility for RimWorld <strong>${currentSheet.version}</strong>`;
-                }
+                const newModInfo = compatibilityCache.getModInfo(getModId(), SHEET.gid);
+                const newPanel = createInfoPanel(newModInfo);
 
                 panel.replaceWith(newPanel);
                 currentInfoPanel = newPanel;
@@ -673,39 +561,6 @@
         }
     }
 
-    async function addVersionSelectorToPages() {
-        if (!isRimworldWorkshopPage() && !isRimworldCollectionPage()) return;
-
-        let attempts = 0;
-        while (!compatibilityCache.initialized && attempts < CONSTANTS.CACHE.REFRESH_ATTEMPTS) {
-            await new Promise(resolve => setTimeout(resolve, CONSTANTS.CACHE.REFRESH_INTERVAL));
-            attempts++;
-        }
-
-        if (!compatibilityCache.initialized) {
-            console.error(CONSTANTS.MESSAGES.ERROR.CACHE_WORKSHOP);
-            return;
-        }
-
-        const defaultGid = getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid;
-        const versionSelectorBar = createVersionSelectorBar(defaultGid);
-
-        if (isRimworldWorkshopPage()) {
-            const searchedTermsContainer = document.querySelector('.searchedTermsContainer');
-            if (searchedTermsContainer) {
-                versionSelectorBar.style.marginBottom = '20px';
-                if (searchedTermsContainer.querySelector('.workshop_browsing')) {
-                    searchedTermsContainer.querySelector('.workshop_browsing').style.marginTop = '10px';
-                }
-                searchedTermsContainer.parentElement.insertBefore(versionSelectorBar, searchedTermsContainer);
-            }
-        } else if (isRimworldCollectionPage()) {
-            const collectionHeader = document.querySelector('.collectionHeader');
-            if (collectionHeader) {
-                collectionHeader.parentElement.insertBefore(versionSelectorBar, collectionHeader);
-            }
-        }
-    }
     async function addWorkshopIcons() {
         if (!isRimworldWorkshopPage() && !isRimworldCollectionPage()) return;
 
@@ -778,12 +633,6 @@
         .workshopItem.tooltip-hover {
             pointer-events: none !important;
         }
-        .mp-compat-version {
-            color: ${CONSTANTS.UI.COLORS.LINK};
-            font-size: 11px;
-            margin-bottom: 5px;
-            opacity: 0.8;
-        }
     `;
 
         document.head.appendChild(style);
@@ -799,8 +648,7 @@
                 const modId = new URLSearchParams(linkElement.href.split('?')[1]).get('id');
                 if (!modId) return;
 
-                const defaultGid = getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid;
-                const modInfo = compatibilityCache.getModInfo(modId, defaultGid);
+                const modInfo = compatibilityCache.getModInfo(modId, SHEET.gid);
                 const status = modInfo.status === '0' ? 'untested' : modInfo.status;
 
                 const iconContainer = document.createElement('div');
@@ -808,7 +656,7 @@
                 iconContainer.style.color = CONSTANTS.STATUS.COLORS[status];
                 iconContainer.textContent = CONSTANTS.STATUS.ICONS[status];
 
-                const tooltip = createTooltip(modInfo, defaultGid);
+                const tooltip = createTooltip(modInfo);
                 document.body.appendChild(tooltip);
 
                 const checkPosition = () => {
@@ -868,43 +716,10 @@
         }
     }
 
-    async function updateWorkshopIcons(selectedGid) {
-        const items = document.querySelectorAll('.workshopItem, .collectionItem');
-        items.forEach(item => {
-            const linkElement = item.querySelector('a[href*="filedetails"]');
-            if (!linkElement) return;
-
-            const modId = new URLSearchParams(linkElement.href.split('?')[1]).get('id');
-            if (!modId) return;
-
-            const modInfo = compatibilityCache.getModInfo(modId, selectedGid);
-            const status = modInfo.status === '0' ? 'untested' : modInfo.status;
-
-            const iconContainer = item.querySelector('.mp-compat-icon');
-            if (iconContainer) {
-                iconContainer.style.color = CONSTANTS.STATUS.COLORS[status];
-                iconContainer.textContent = CONSTANTS.STATUS.ICONS[status];
-            }
-
-            const tooltip = document.querySelector(`.mp-compat-tooltip[data-mod-id="${modId}"]`);
-            if (tooltip) {
-                const activeSheet = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === selectedGid) || CONSTANTS.SPREADSHEET.SHEETS[0];
-                const versionInfo = selectedGid
-                    ? `<div class="mp-compat-version">RimWorld ${activeSheet.version} (default)</div>`
-                    : `<div class="mp-compat-version">RimWorld ${activeSheet.version}</div>`;
-
-                tooltip.querySelector('.mp-compat-version').outerHTML = versionInfo;
-                tooltip.querySelector('strong').textContent = CONSTANTS.STATUS.DESCRIPTIONS[status];
-                tooltip.querySelector('.mp-compat-tooltip-notes').textContent = modInfo.notes;
-            }
-        });
-    }
-
-    async function createCollectionSummary(selectedGid = getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid) {
+    async function createCollectionSummary() {
         const existingSummaries = document.querySelectorAll('.compatibility-summary-panel');
         existingSummaries.forEach(summary => summary.remove());
 
-        const defaultSheet = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === selectedGid) || CONSTANTS.SPREADSHEET.SHEETS[0];
         const items = await waitForCollectionItems();
 
         if (!items?.length) {
@@ -935,7 +750,7 @@
             const modId = new URLSearchParams(linkElement.href.split('?')[1]).get('id');
             if (!modId) return;
 
-            const modInfo = compatibilityCache.getModInfo(modId, selectedGid);
+            const modInfo = compatibilityCache.getModInfo(modId, SHEET.gid);
             const status = modInfo.status === '0' ? 'untested' : modInfo.status;
 
             summary[status]++;
@@ -951,7 +766,7 @@
 
         panel.innerHTML = `
         <div style="font-size: 16px; font-weight: bold; margin-bottom: 15px; color: ${CONSTANTS.UI.COLORS.TEXT_HIGHLIGHT}; text-align: center; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: ${CONSTANTS.UI.COLORS.BORDER}; padding-bottom: 10px;">
-            Compatibility Summary for RimWorld ${defaultSheet.version}
+            Multiplayer Compatibility Summary
         </div>
         ${Object.entries(summary).map(([status, count]) => `
             <div class="compat-summary-row" data-status="${status}" style="display: flex; justify-content: space-between; align-items: center; padding: 5px 0; cursor: pointer;">
@@ -973,9 +788,9 @@
                 `).join('')}
             </div>
         `).join('')}
-        ${defaultSheet.note ? `
+        ${SHEET.note ? `
             <div style="margin-top: 15px; color: #ffd700; font-style: italic; font-size: 12px;">
-                ${defaultSheet.note}
+                ${SHEET.note}
             </div>
         ` : ''}
     `;
@@ -1020,45 +835,7 @@
         });
     }
 
-    async function updateAllContent(selectedGid) {
-        try {
-            const existingSummaries = document.querySelectorAll('.compatibility-summary-panel');
-            existingSummaries.forEach(summary => summary.remove());
-
-            if (isRimworldModPage()) {
-                const modId = getModId();
-                const modInfo = compatibilityCache.getModInfo(modId, selectedGid);
-                const sheet = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === selectedGid);
-                const newPanel = createInfoPanel(modInfo, sheet, selectedGid);
-
-                if (currentInfoPanel) {
-                    currentInfoPanel.replaceWith(newPanel);
-                } else {
-                    const descriptionElement = document.querySelector('.workshopItemDescription');
-                    if (descriptionElement) {
-                        descriptionElement.parentElement.insertBefore(newPanel, descriptionElement);
-                    }
-                }
-                currentInfoPanel = newPanel;
-            }
-
-            await updateWorkshopIcons(selectedGid);
-
-            if (isRimworldCollectionPage()) {
-                await new Promise(resolve => setTimeout(resolve, 100));
-                await createCollectionSummary(selectedGid);
-            }
-        } catch (error) {
-            console.error('Error updating content:', error);
-            showToast(CONSTANTS.MESSAGES.TOAST.UPDATE_ERROR, true);
-        }
-    }
-
     async function initialize() {
-        if (isRimworldWorkshopPage() || isRimworldCollectionPage()) {
-            await addVersionSelectorToPages();
-        }
-
         if (isRimworldModPage()) {
             await initModPage();
         } else if (isRimworldWorkshopPage() || isRimworldCollectionPage()) {
@@ -1087,10 +864,8 @@
         }
 
         try {
-            const detectedVersion = detectModVersion();
-            const modInfo = compatibilityCache.getModInfo(modId, detectedVersion);
-            const sheet = CONSTANTS.SPREADSHEET.SHEETS.find(s => s.gid === detectedVersion);
-            const panel = createInfoPanel(modInfo, sheet, detectedVersion);
+            const modInfo = compatibilityCache.getModInfo(modId, SHEET.gid);
+            const panel = createInfoPanel(modInfo);
 
             const descriptionElement = document.querySelector('.workshopItemDescription');
             if (descriptionElement) {

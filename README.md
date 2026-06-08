@@ -40,12 +40,6 @@ A userscript that adds multiplayer compatibility information directly to Steam W
 - Detailed tooltips showing compatibility information
 - Collection summaries showing compatibility breakdown
 
-### Version Management
-- Global version selector for checking different RimWorld versions
-- Persistent default version setting
-- Version-specific compatibility checking
-- Easy version switching with immediate updates
-
 ### Detailed Information
 - Compatibility status levels with clear indicators
 - Detailed notes about specific compatibility issues
@@ -73,22 +67,14 @@ A userscript that adds multiplayer compatibility information directly to Steam W
 
 ## Usage
 
-### Version Control
-- Use the version selector bar at the top of workshop pages
-- Set a default version with the 📌 button
-- Clear default version with the ❌ button
-- Version selection persists across workshop pages
-
 ### Collection Features
 - View compatibility summary for all mods in a collection
 - Expandable categories showing mod lists by compatibility
 - Quick access to individual mod pages
-- Automatic updates when changing versions
 
 ### Workshop Browsing
 - Instant compatibility status via icons
 - Hover tooltips with detailed information
-- Version selector available while browsing
 - Works with infinite scroll
 
 ### Compatibility Status Levels
@@ -126,4 +112,4 @@ This script:
 ## Known Issues
 
 - Some mods might show as "Untested" if they're not yet in the compatibility database
-- Version selection may take a moment to update on collection pages with many mods
+- The community spreadsheet now maintains a single combined list rather than separate per-version tabs, so compatibility is no longer broken down by RimWorld version
