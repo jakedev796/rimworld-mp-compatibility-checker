@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rimworld Workshop Mod Compatibility Checker
 // @namespace    http://violentmonkey.github.io/
-// @version      0.3
+// @version      0.4
 // @description  Displays mod compatibility information from Google Spreadsheet on Steam Workshop pages
 // @author       jakedev796
 // @match        https://steamcommunity.com/sharedfiles/*
@@ -17,11 +17,11 @@
     const CONSTANTS = {
         SPREADSHEET: {
             ID: '1jaDxV8F7bcz4E9zeIRmZGKuaX7d0kvWWq28aKckISaY',
+            // The community spreadsheet used to keep a separate tab per RimWorld
+            // version. Those tabs were merged into one combined "Modlist" tab
+            // (gid 1144921800); the old per-version gids now return HTTP 400.
             SHEETS: [
-                { version: '1.4/1.5', gid: '1144921800', note: 'Note: This list includes both 1.4 and 1.5 mods' },
-                { version: '1.3', gid: '278315082' },
-                { version: '1.1/1.2', gid: '149201791' },
-                { version: '1.0', gid: '0' }
+                { version: 'All Versions', gid: '1144921800', note: 'Combined community modlist (status 0 = untested/unknown).' }
             ]
         },
         CACHE: {
@@ -204,10 +204,24 @@
 
             try {
                 const allData = {};
+                const failures = [];
+
                 for (const sheet of CONSTANTS.SPREADSHEET.SHEETS) {
                     const url = `https://docs.google.com/spreadsheets/d/${CONSTANTS.SPREADSHEET.ID}/export?format=csv&gid=${sheet.gid}`;
-                    const response = await this.fetchSheet(url);
-                    allData[sheet.gid] = this.parseCSV(response);
+                    try {
+                        const response = await this.fetchSheet(url);
+                        allData[sheet.gid] = this.parseCSV(response);
+                    } catch (sheetError) {
+                        // A single missing/renamed tab (e.g. an old per-version
+                        // sheet that has since been removed) should not take the
+                        // whole script down — skip it and keep the rest.
+                        console.warn(`Skipping compatibility sheet ${sheet.gid} (${sheet.version}):`, sheetError);
+                        failures.push(sheet.gid);
+                    }
+                }
+
+                if (Object.keys(allData).length === 0) {
+                    throw new Error(`Failed to fetch any compatibility sheets (${failures.join(', ')})`);
                 }
 
                 this.data = allData;
@@ -366,27 +380,10 @@
     }
 
     function detectModVersion() {
-        const defaultVersion = getDefaultVersion();
-        if (defaultVersion) return defaultVersion;
-
-        const detailsBlock = document.querySelector('.rightDetailsBlock');
-        if (detailsBlock) {
-            const versionLinks = Array.from(detailsBlock.getElementsByTagName('a'))
-                .filter(a => a.textContent.match(/^1\.[0-5]$/))
-                .map(a => a.textContent);
-
-            if (versionLinks.length > 0) {
-                const versions = versionLinks.sort((a, b) => parseFloat(b) - parseFloat(a));
-                const highestVersion = versions[0];
-
-                if (highestVersion >= '1.4') return CONSTANTS.SPREADSHEET.SHEETS[0].gid;
-                if (highestVersion === '1.3') return CONSTANTS.SPREADSHEET.SHEETS[1].gid;
-                if (highestVersion === '1.2' || highestVersion === '1.1') return CONSTANTS.SPREADSHEET.SHEETS[2].gid;
-                if (highestVersion === '1.0') return CONSTANTS.SPREADSHEET.SHEETS[3].gid;
-            }
-        }
-
-        return CONSTANTS.SPREADSHEET.SHEETS[0].gid;
+        // The spreadsheet was consolidated into a single combined "Modlist" tab,
+        // so there is no longer a per-version sheet to pick. Honor an explicit
+        // user default if set, otherwise use the single combined sheet.
+        return getDefaultVersion() || CONSTANTS.SPREADSHEET.SHEETS[0].gid;
     }
 
     function createTooltip(modInfo, defaultGid) {
@@ -551,12 +548,10 @@
         let rowNumber = null;
         const modId = getModId();
 
-        // Manual offset for sheets
+        // Manual offset so the deep-link row matches the sheet's frozen header
+        // rows (the combined Modlist tab has a multi-line legend cell up top).
         const manualOffsetByGid = {
-            '1144921800': -4,
-            '278315082': -4,
-            '149201791': -5,
-            '0': -5
+            '1144921800': -4
         };
 
         if (compatibilityCache.data && compatibilityCache.data[selectedGid]) {
